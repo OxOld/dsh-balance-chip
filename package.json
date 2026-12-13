@@ -2,6 +2,7 @@
   "name": "@local/dsh-balance-chip",
   "version": "1.1.1",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Shows the DeepSeek account balance beside the composer and refreshes it on an adjustable interval.",
   "exports": {

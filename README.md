@@ -53,3 +53,7 @@ DeepSeek Harness（DSH）Web 桌面端插件：在会话输入框的工具行里
 | `docs/DETAIL.md` | 插件详情文档 |
 | `icon.svg` | 插件图标 |
 | `test/host.test.mjs` | Host 路由单测（Node 内置 test runner） |
+
+## License
+
+MIT © OxOld，见 [LICENSE](LICENSE)。
