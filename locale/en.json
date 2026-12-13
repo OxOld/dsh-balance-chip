@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Balance chip",
+    "description": "Shows your DeepSeek account balance beside the composer, refreshes it on an adjustable interval, and opens its interval picker on click.",
+    "detail": "docs/DETAIL.md"
+  }
+}
