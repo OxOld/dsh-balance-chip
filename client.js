@@ -7,19 +7,27 @@ window.__ModuleLoader__.load({
     const NS = 'balance.chip'
     const STORAGE_KEY = 'dsh.balance-chip.refresh-seconds'
     const DEFAULT_REFRESH_SECONDS = 300
+    const KEY_ROUTE = '/balance-chip/key-balance'
     const REFRESH_OPTIONS = [30, 60, 300, 900, 1800, 3600, 0]
+
+    const ACCOUNT_PROVIDER = 'deepseek-account'
+    const KEY_PROVIDER = 'deepseek-official'
 
     const MESSAGES = {
       en: {
-        'title': 'Balance',
+        'title.account': 'Account balance',
+        'title.key': 'API key balance',
         'popover.aria': 'DeepSeek balance and refresh interval',
         'chip.loading': 'Balance ...',
         'chip.empty': 'Balance 0.00',
         'chip.signedOut': 'Balance --',
+        'chip.noKey': '--',
         'chip.failed': 'Balance !',
         'chip.unavailable': 'Balance --',
-        'wallets.recharge': 'Recharge',
-        'wallets.bonus': 'Bonus',
+        'tag.key': 'Key',
+        'wallets.total': 'Balance',
+        'wallets.recharge': 'Topped-up',
+        'wallets.bonus': 'Granted',
         'wallets.empty': 'No balance returned',
         'updated': 'Updated {time}',
         'interval': 'Refresh interval',
@@ -29,18 +37,23 @@ window.__ModuleLoader__.load({
         'minutes': '{n} min',
         'hours': '{n} h',
         'signedOutHint': 'Sign in to a DeepSeek account to show its balance.',
+        'noKeyHint': 'No DeepSeek API key is configured for this route.',
         'failedHint': 'The balance could not be read.',
         'unavailableHint': 'The account service is unavailable in this Harness.',
         'footer': 'Stored in this browser only',
       },
       zh: {
-        'title': '余额',
+        'title.account': '账号余额',
+        'title.key': 'API Key 余额',
         'popover.aria': 'DeepSeek 余额与刷新周期',
         'chip.loading': '余额 …',
         'chip.empty': '余额 0.00',
         'chip.signedOut': '余额 --',
+        'chip.noKey': '--',
         'chip.failed': '余额 !',
         'chip.unavailable': '余额 --',
+        'tag.key': 'Key',
+        'wallets.total': '账户余额',
         'wallets.recharge': '充值余额',
         'wallets.bonus': '赠送余额',
         'wallets.empty': '未返回钱包',
@@ -52,6 +65,7 @@ window.__ModuleLoader__.load({
         'minutes': '{n} 分钟',
         'hours': '{n} 小时',
         'signedOutHint': '登录 DeepSeek 账号后显示余额。',
+        'noKeyHint': '这个路由没有配置 DeepSeek API Key。',
         'failedHint': '余额读取失败。',
         'unavailableHint': '当前 Harness 没有账号服务。',
         'footer': '仅保存在此浏览器',
@@ -68,6 +82,8 @@ window.__ModuleLoader__.load({
       '.dshbc-chip:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary))}',
       '.dshbc-chip[data-state="failed"]{color:var(--dsw-alias-state-error-primary)}',
       '.dshbc-chip[data-busy="true"] .dshbc-label{opacity:.6}',
+      '.dshbc-tag{flex:none;padding:0 4px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));',
+      'color:var(--dsw-alias-label-secondary);font-size:10px;line-height:14px;font-weight:600;letter-spacing:.2px}',
       '.dshbc-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.dshbc-chevron{display:inline-flex;flex:0 0 auto;opacity:.7}',
       '.dshbc-chevron svg{width:12px;height:12px;display:block}',
@@ -177,10 +193,24 @@ window.__ModuleLoader__.load({
       return text === '' ? null : text
     }
 
+    /**
+     * Which wallet a provider route bills.
+     * @param provider - selected provider route id.
+     * @returns account, api-key, or null for a non-DeepSeek route.
+     */
+    function providerMode(provider) {
+      if (provider === ACCOUNT_PROVIDER) return 'account'
+      if (provider === KEY_PROVIDER) return 'key'
+      return null
+    }
+
     /** One polling store shared by the chip and the interval popover. */
     function createStore(ctx) {
       let state = {
         status: 'idle',
+        mode: null,
+        provider: null,
+        defaultProvider: null,
         wallets: [],
         bonusWallets: [],
         updatedAt: 0,
@@ -191,6 +221,7 @@ window.__ModuleLoader__.load({
       let timer = null
       let inflight = null
       let disposed = false
+      let generation = 0
 
       const emit = () => {
         for (const listener of [...listeners]) listener()
@@ -200,64 +231,111 @@ window.__ModuleLoader__.load({
         emit()
       }
 
+      const stopTimer = () => {
+        if (timer === null) return
+        clearTimeout(timer)
+        timer = null
+      }
+
       const schedule = () => {
-        if (timer !== null) {
-          clearTimeout(timer)
-          timer = null
-        }
-        if (disposed || state.intervalSeconds <= 0) return
+        stopTimer()
+        if (disposed || state.mode === null || state.intervalSeconds <= 0) return
         timer = setTimeout(() => {
           timer = null
           void fetchBalance().then(() => { schedule() }, () => { schedule() })
         }, state.intervalSeconds * 1000)
       }
 
-      const fetchBalance = async () => {
-        if (disposed) return undefined
-        if (inflight !== null) return inflight
+      /** Read the signed-in account wallet through the client-safe Remote. */
+      const requestAccount = async () => {
         const remote = ctx.remote
         let account
         try {
           account = remote === undefined || remote === null ? undefined : remote.account
         } catch (_error) {
-          update({ status: 'unavailable', error: null })
-          return undefined
+          return { status: 'unavailable' }
         }
         if (account === undefined || account === null || typeof account.getBalance !== 'function') {
-          update({ status: 'unavailable', error: null })
-          return undefined
+          return { status: 'unavailable' }
         }
+        const result = await account.getBalance({
+          version: clientVersion(),
+          locale: ctx.locale.getSnapshot().active,
+          timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
+        })
+        if (result === null || result === undefined || result.ok !== true) {
+          return { status: 'failed', error: describeFailure(result === null || result === undefined ? null : result.error) }
+        }
+        const value = result.value
+        if (value === null || value === undefined) return { status: 'signed-out' }
+        if (value.status !== 'ready') return { status: 'failed', error: null }
+        return {
+          status: 'ready',
+          wallets: Array.isArray(value.value) ? value.value : [],
+          bonusWallets: Array.isArray(value.bonusWallets) ? value.bonusWallets : [],
+        }
+      }
+
+      /** Read the API-key wallet through this bundle's Host route. */
+      const requestKey = async () => {
+        let response
+        try {
+          response = await fetch(KEY_ROUTE, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          })
+        } catch (error) {
+          return { status: 'failed', error: describeFailure(error) }
+        }
+        if (!response.ok) return { status: 'failed', error: `HTTP ${response.status}` }
+        let body
+        try {
+          body = await response.json()
+        } catch (_error) {
+          return { status: 'failed', error: 'invalid response' }
+        }
+        if (body === null || typeof body !== 'object') return { status: 'failed', error: 'invalid response' }
+        if (body.status === 'ready') {
+          return {
+            status: 'ready',
+            wallets: Array.isArray(body.wallets) ? body.wallets : [],
+            bonusWallets: Array.isArray(body.bonusWallets) ? body.bonusWallets : [],
+          }
+        }
+        if (body.status === 'no-key') return { status: 'no-key' }
+        if (body.status === 'unavailable') return { status: 'unavailable' }
+        return { status: 'failed', error: typeof body.error === 'string' ? body.error : null }
+      }
+
+      const fetchBalance = async () => {
+        if (disposed) return undefined
+        if (state.mode === null) return undefined
+        if (inflight !== null) return inflight
+        const at = generation
+        const mode = state.mode
         const request = (async () => {
           update({ status: state.status === 'ready' || state.status === 'refreshing' ? 'refreshing' : 'loading' })
           try {
-            const result = await account.getBalance({
-              version: clientVersion(),
-              locale: ctx.locale.getSnapshot().active,
-              timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
-            })
-            if (disposed) return
-            if (result === null || result === undefined || result.ok !== true) {
-              update({ status: 'failed', error: describeFailure(result === null || result === undefined ? null : result.error) })
+            const outcome = mode === 'account' ? await requestAccount() : await requestKey()
+            if (disposed || generation !== at) return
+            if (outcome === null) {
+              update({ status: 'unavailable', error: null })
               return
             }
-            const value = result.value
-            if (value === null || value === undefined) {
-              update({ status: 'signed-out', error: null })
+            if (outcome.status === 'ready') {
+              update({
+                status: 'ready',
+                wallets: outcome.wallets,
+                bonusWallets: outcome.bonusWallets,
+                updatedAt: Date.now(),
+                error: null,
+              })
               return
             }
-            if (value.status !== 'ready') {
-              update({ status: 'failed', error: null })
-              return
-            }
-            update({
-              status: 'ready',
-              wallets: Array.isArray(value.value) ? value.value : [],
-              bonusWallets: Array.isArray(value.bonusWallets) ? value.bonusWallets : [],
-              updatedAt: Date.now(),
-              error: null,
-            })
+            update({ status: outcome.status, error: outcome.error })
           } catch (error) {
-            if (!disposed) update({ status: 'failed', error: describeFailure(error) })
+            if (!disposed && generation === at) update({ status: 'failed', error: describeFailure(error) })
           }
         })()
         inflight = request
@@ -271,8 +349,30 @@ window.__ModuleLoader__.load({
 
       const onVisibilityChange = () => {
         if (document.visibilityState !== 'visible') return
+        if (state.mode === null) return
         if (Date.now() - state.updatedAt < 60000) return
         void fetchBalance()
+      }
+
+      /** Read the deployment default so a Session without a selection still names a route. */
+      const loadDefaultProvider = async () => {
+        let models
+        try {
+          models = ctx.remote.models
+        } catch (_error) {
+          return
+        }
+        if (models === undefined || models === null || typeof models.catalog !== 'function') return
+        try {
+          const result = await models.catalog()
+          if (result !== null && result !== undefined && result.ok === true && result.value !== null
+            && result.value !== undefined && result.value.default !== null && result.value.default !== undefined
+            && typeof result.value.default.provider === 'string') {
+            update({ defaultProvider: result.value.default.provider })
+          }
+        } catch (_error) {
+          // The Session projection still names the route once a model request exists.
+        }
       }
 
       return {
@@ -282,6 +382,17 @@ window.__ModuleLoader__.load({
           return () => { listeners.delete(listener) }
         },
         refresh: () => fetchBalance(),
+        setProvider(provider) {
+          if (typeof provider !== 'string' || provider === '') return
+          if (state.provider === provider) return
+          generation++
+          const mode = providerMode(provider)
+          update({ provider, mode, status: 'idle', wallets: [], bonusWallets: [], updatedAt: 0, error: null })
+          stopTimer()
+          if (mode === null) return
+          schedule()
+          void fetchBalance()
+        },
         setIntervalSeconds(seconds) {
           if (REFRESH_OPTIONS.indexOf(seconds) < 0 || disposed) return
           storeInterval(seconds)
@@ -290,17 +401,13 @@ window.__ModuleLoader__.load({
         },
         start() {
           document.addEventListener('visibilitychange', onVisibilityChange)
-          void fetchBalance().catch((error) => {
-            update({ status: 'failed', error: describeFailure(error) })
-          })
+          void loadDefaultProvider()
           schedule()
         },
         dispose() {
           disposed = true
-          if (timer !== null) {
-            clearTimeout(timer)
-            timer = null
-          }
+          generation++
+          stopTimer()
           document.removeEventListener('visibilitychange', onVisibilityChange)
           listeners.clear()
         },
@@ -328,23 +435,26 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.account'],
+      inject: ['slots', 'locale', 'remote', 'remote.account', 'remote.models'],
       apply(ctx) {
         const store = createStore(ctx)
+
+        const modeTitle = (mode, t) => (mode === 'key' ? t('title.key') : t('title.account'))
 
         const chipLabel = (snapshot, t) => {
           const hasAmount = snapshot.wallets.length > 0
             && (snapshot.status === 'ready' || snapshot.status === 'refreshing' || snapshot.status === 'failed')
           if (hasAmount) return snapshot.wallets.map(wallet => formatAmount(wallet.balance, wallet.currency)).join(' · ')
           if (snapshot.status === 'signed-out') return t('chip.signedOut')
+          if (snapshot.status === 'no-key') return t('chip.noKey')
           if (snapshot.status === 'failed') return t('chip.failed')
           if (snapshot.status === 'unavailable') return t('chip.unavailable')
           return snapshot.status === 'ready' ? t('chip.empty') : t('chip.loading')
         }
 
         const walletTitle = (snapshot, t) => {
-          const lines = [t('title')]
-          for (const wallet of snapshot.wallets) lines.push(`${t('wallets.recharge')} ${formatAmount(wallet.balance, wallet.currency)}`)
+          const lines = [modeTitle(snapshot.mode, t)]
+          for (const wallet of snapshot.wallets) lines.push(`${snapshot.mode === 'key' ? t('wallets.total') : t('wallets.recharge')} ${formatAmount(wallet.balance, wallet.currency)}`)
           for (const wallet of positiveWallets(snapshot.bonusWallets)) lines.push(`${t('wallets.bonus')} ${formatAmount(wallet.balance, wallet.currency)}`)
           if (snapshot.updatedAt > 0) lines.push(t('updated', { time: formatTime(snapshot.updatedAt) }))
           return lines.join('\n')
@@ -359,8 +469,8 @@ window.__ModuleLoader__.load({
               nodes.push(h('div', { key: 'empty', className: 'dshbc-note' }, t('wallets.empty')))
             }
             snapshot.wallets.forEach((wallet, index) => {
-              nodes.push(h('div', { key: `recharge-${wallet.currency}-${index}`, className: 'dshbc-row' },
-                h('span', { className: 'dshbc-key' }, t('wallets.recharge')),
+              nodes.push(h('div', { key: `main-${wallet.currency}-${index}`, className: 'dshbc-row' },
+                h('span', { className: 'dshbc-key' }, snapshot.mode === 'key' ? t('wallets.total') : t('wallets.recharge')),
                 h('span', { className: 'dshbc-val' }, formatAmount(wallet.balance, wallet.currency))))
             })
             bonusWallets.forEach((wallet, index) => {
@@ -376,6 +486,8 @@ window.__ModuleLoader__.load({
             }
           } else if (snapshot.status === 'signed-out') {
             nodes.push(h('div', { key: 'hint', className: 'dshbc-note' }, t('signedOutHint')))
+          } else if (snapshot.status === 'no-key') {
+            nodes.push(h('div', { key: 'hint', className: 'dshbc-note' }, t('noKeyHint')))
           } else if (snapshot.status === 'unavailable') {
             nodes.push(h('div', { key: 'hint', className: 'dshbc-note' }, t('unavailableHint')))
           } else if (snapshot.status === 'failed') {
@@ -389,8 +501,10 @@ window.__ModuleLoader__.load({
 
         function BalanceChip(props) {
           const t = props.t
+          const useProjection = props.useProjection
           const useDocumentPortal = props.useDocumentPortal
           const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : null
+          const projection = typeof useProjection === 'function' ? useProjection('modelSelection') : undefined
           const [snapshot, setSnapshot] = React.useState(store.get())
           const [open, setOpen] = React.useState(false)
           const [position, setPosition] = React.useState(null)
@@ -398,6 +512,20 @@ window.__ModuleLoader__.load({
           const popoverRef = React.useRef(null)
 
           React.useEffect(() => store.subscribe(() => { setSnapshot(store.get()) }), [])
+
+          const provider = (() => {
+            if (projection !== null && projection !== undefined) {
+              const selected = projection.next !== null && projection.next !== undefined
+                ? projection.next
+                : projection.lastUsed
+              if (selected !== null && selected !== undefined && typeof selected.provider === 'string') return selected.provider
+            }
+            return typeof snapshot.defaultProvider === 'string' && snapshot.defaultProvider !== '' ? snapshot.defaultProvider : null
+          })()
+
+          React.useEffect(() => {
+            if (provider !== null) store.setProvider(provider)
+          }, [provider])
 
           React.useEffect(() => {
             if (!open) return undefined
@@ -438,8 +566,11 @@ window.__ModuleLoader__.load({
             void store.refresh()
           }
 
+          if (provider === null || snapshot.mode === null) return null
+
           const label = chipLabel(snapshot, t)
           const busy = snapshot.status === 'loading' || snapshot.status === 'refreshing'
+          const title = modeTitle(snapshot.mode, t)
 
           const popover = open && position !== null && Portal !== null
             ? h(Portal, null,
@@ -452,7 +583,7 @@ window.__ModuleLoader__.load({
                 'aria-label': t('popover.aria'),
               },
               h('div', { className: 'dshbc-head' },
-                h('span', { className: 'dshbc-title' }, t('title')),
+                h('span', { className: 'dshbc-title' }, title),
                 h('button', {
                   type: 'button',
                   className: 'dshbc-iconbtn',
@@ -483,13 +614,14 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: 'dshbc-chip',
               title: walletTitle(snapshot, t),
-              'aria-label': `${t('title')} ${label}`,
+              'aria-label': `${title} ${label}`,
               'aria-haspopup': 'dialog',
               'aria-expanded': open ? 'true' : 'false',
               'data-state': snapshot.status === 'failed' ? 'failed' : 'normal',
               'data-busy': busy ? 'true' : 'false',
               onClick: toggle,
             },
+            snapshot.mode === 'key' ? h('span', { className: 'dshbc-tag' }, t('tag.key')) : null,
             h('span', { className: 'dshbc-label' }, label),
             h('span', { className: 'dshbc-chevron', 'aria-hidden': true }, chevronIcon())),
             popover)

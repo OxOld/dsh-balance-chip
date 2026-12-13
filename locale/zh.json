@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "余额显示",
-    "description": "在输入框工具行显示 DeepSeek 账号余额，按可调周期自动刷新，点击即可设置刷新周期。",
+    "description": "按当前模型的路由在输入框工具行显示 DeepSeek 余额（账号或 API Key），非 DeepSeek 模型不显示；点击即可设置刷新周期。",
     "detail": "docs/DETAIL.md"
   }
 }
