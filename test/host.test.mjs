@@ -38,7 +38,7 @@ function registerFor(auth) {
 
 async function call(route) {
   const response = fakeResponse()
-  await route.handler({}, response)
+  await route.handler({ method: 'GET' }, response)
   return { status: response.status, body: JSON.parse(response.body) }
 }
 
@@ -120,4 +120,13 @@ test('serves a recent successful read from its cache', async () => {
   assert.equal(first.body.status, 'ready')
   assert.deepEqual(second.body, first.body)
   assert.equal(calls, 1)
+})
+
+test('refuses methods other than GET and HEAD', async () => {
+  globalThis.fetch = async () => { throw new Error('unexpected fetch') }
+  const response = fakeResponse()
+  await registerFor(undefined).handler({ method: 'POST' }, response)
+  assert.equal(response.status, 405)
+  assert.equal(response.headers.allow, 'GET, HEAD')
+  assert.equal(response.body, undefined)
 })

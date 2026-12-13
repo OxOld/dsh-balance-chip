@@ -33,6 +33,7 @@
 
 ## 限制
 
+- 适用 DSH 版本：`^0.3.0-rc.1`（0.3.x）。
 - 只有打开某个会话、输入框处于工具行状态时才会显示（输入框被展开为活动条时随工具行一起隐藏）。
 - 空白「新会话」首页没有会话 id，插槽不渲染，需要会话开始后出现。
 - 账号余额依赖 `@deepseek-ai/dsh-client-ui-settings-account`；Key 余额依赖 `@deepseek-ai/dsh-deepseek-auth` 与可用的 DeepSeek 凭据。

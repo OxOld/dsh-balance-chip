@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-balance-chip",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "Shows the DeepSeek account balance beside the composer and refreshes it on an adjustable interval.",
@@ -11,6 +11,7 @@
     "./icon": "./icon.svg"
   },
   "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "docs", "icon.svg"],
+  "engines": { "dsh": "^0.3.0-rc.1" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

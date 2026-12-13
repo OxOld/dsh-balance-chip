@@ -14,15 +14,16 @@ const CACHE_MS = 15000
  * @param response - HTTP response owned by this handler.
  * @param status - HTTP status code.
  * @param body - JSON-serializable body.
+ * @param headOnly - whether this answers HEAD and must omit the body.
  */
-function sendJson(response, status, body) {
+function sendJson(response, status, body, headOnly = false) {
   const text = JSON.stringify(body)
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(text),
     'cache-control': 'no-store',
   })
-  response.end(text)
+  response.end(headOnly ? undefined : text)
 }
 
 /**
@@ -103,11 +104,16 @@ export function apply(ctx) {
    * @param response - response owned by this handler.
    */
   const handler = async (request, response) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'no-store' })
+      response.end()
+      return
+    }
     const controller = new AbortController()
     response.on('close', () => { controller.abort() })
     const now = Date.now()
     if (cached !== null && now - cachedAt < CACHE_MS) {
-      sendJson(response, 200, cached)
+      sendJson(response, 200, cached, request.method === 'HEAD')
       return
     }
     const auth = ctx.get('deepseekAuth')
@@ -117,7 +123,7 @@ export function apply(ctx) {
       cachedAt = now
     }
     if (response.writableEnded) return
-    sendJson(response, 200, body)
+    sendJson(response, 200, body, request.method === 'HEAD')
   }
 
   ctx.effect(() => ctx.webServer.register({
